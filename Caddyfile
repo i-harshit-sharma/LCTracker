@@ -19,7 +19,7 @@
 # }
 
 
-lc.harshits.live {
+lc.hsharma.dev {
     # This will log all requests to stdout so you can see them in your terminal
     log {
         output stdout
