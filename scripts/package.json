@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "hello": "tsx ./src/hello.ts",
+    "merge-username-case": "tsx ./src/merge-username-case.ts",
     "recalculate-profiles": "tsx ./src/recalculate-profiles.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "version-bump": "bash ./version-bump.sh"

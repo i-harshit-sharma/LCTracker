@@ -5,6 +5,7 @@ import { clerkMiddleware } from "@clerk/express";
 import { publishableKeyFromHost } from "@clerk/shared/keys";
 import router from "./routes";
 import { logger } from "./lib/logger";
+import { getAllowedOrigins } from "./lib/corsOrigins";
 import {
   CLERK_PROXY_PATH,
   clerkProxyMiddleware,
@@ -36,7 +37,7 @@ app.use(
 // Clerk proxy must be mounted BEFORE body parsers (streams raw bytes)
 app.use(CLERK_PROXY_PATH, clerkProxyMiddleware());
 
-app.use(cors({ credentials: true, origin: true }));
+app.use(cors({ credentials: true, origin: getAllowedOrigins() }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 

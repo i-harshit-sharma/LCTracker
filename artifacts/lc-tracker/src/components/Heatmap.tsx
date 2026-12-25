@@ -1,7 +1,6 @@
 import { useMemo } from "react";
 import {
   format,
-  subDays,
   eachDayOfInterval,
   isSameDay,
   startOfWeek,
@@ -17,6 +16,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { Skeleton } from "@/components/ui/skeleton";
+import { lastYearOfDays } from "@/lib/utcDays";
 
 interface HeatmapProps {
   data: { date: string; count: number }[];
@@ -24,18 +24,12 @@ interface HeatmapProps {
 }
 
 export function Heatmap({ data, isLoading }: HeatmapProps) {
-  const days = useMemo(() => {
-    const end = new Date();
-    const start = subDays(end, 364);
-    return eachDayOfInterval({ start, end });
-  }, []);
+  const days = useMemo(() => lastYearOfDays(), []);
 
   const dataMap = useMemo(() => {
     const map = new Map<string, number>();
     data.forEach((d) => {
-      // Normalize date string to YYYY-MM-DD to avoid timezone issues
-      const dateKey = format(new Date(d.date), "yyyy-MM-dd");
-      map.set(dateKey, d.count);
+      map.set(d.date, d.count);
     });
     return map;
   }, [data]);

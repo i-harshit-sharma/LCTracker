@@ -26,6 +26,14 @@ export class LeetCodeAuthError extends Error {
   }
 }
 
+/** This one resource is off limits; the session itself may still be valid. */
+export class LeetCodePermissionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LeetCodePermissionError";
+  }
+}
+
 /** Delay ms between consecutive user polls to avoid hammering LeetCode */
 export const INTER_USER_DELAY_MS = 3_000;
 
@@ -186,15 +194,16 @@ async function gqlRequest<T>(
       const json = (await res.json()) as { data?: T; errors?: any[] };
       if (json.errors?.length) {
         // Check for specific authentication/permission errors
-        const isAuthError = json.errors.some(
-          (e) =>
-            e.message?.toLowerCase().includes("authenticated") ||
-            e.message?.toLowerCase().includes("permission") ||
-            e.message?.toLowerCase().includes("sign in"),
-        );
-        if (isAuthError) {
+        const hasMessage = (text: string) =>
+          json.errors!.some((e) => e.message?.toLowerCase().includes(text));
+        if (hasMessage("authenticated") || hasMessage("sign in")) {
           throw new LeetCodeAuthError(
             `LeetCode session expired or invalid: ${json.errors[0].message}`,
+          );
+        }
+        if (hasMessage("permission")) {
+          throw new LeetCodePermissionError(
+            `LeetCode permission denied: ${json.errors[0].message}`,
           );
         }
         throw new Error(
@@ -203,6 +212,13 @@ async function gqlRequest<T>(
       }
       return json.data as T;
     } catch (err) {
+      // Retrying cannot fix a bad session or missing permission
+      if (
+        err instanceof LeetCodeAuthError ||
+        err instanceof LeetCodePermissionError
+      ) {
+        throw err;
+      }
       if (attempt === retries) throw err;
       logger.warn({ err, attempt }, "LeetCode fetch failed, retrying...");
       await sleep(delay);
@@ -219,12 +235,13 @@ export function sleep(ms: number): Promise<void> {
 
 /**
  * Fetches the last `limit` accepted submissions for a given LeetCode username.
- * Returns an empty array if the user doesn't exist or has no public submissions.
+ * Returns an empty array if the user doesn't exist or has no public submissions,
+ * and null if the request failed. Callers must not treat null as "no solves".
  */
 export async function getRecentAcceptedSubmissions(
   username: string,
   limit = 10,
-): Promise<LCSubmission[]> {
+): Promise<LCSubmission[] | null> {
   try {
     const data = await gqlRequest<{
       recentAcSubmissionList: LCSubmission[] | null;
@@ -232,7 +249,7 @@ export async function getRecentAcceptedSubmissions(
     return data.recentAcSubmissionList ?? [];
   } catch (err) {
     logger.warn({ err, username }, "Failed to fetch LeetCode submissions");
-    return [];
+    return null;
   }
 }
 
@@ -312,6 +329,8 @@ export async function getProblemDifficulty(titleSlug: string): Promise<string> {
 /**
  * Fetches details for a specific submission by ID.
  * Requires LEETCODE_SESSION and LEETCODE_CSRF_TOKEN for most IDs.
+ * Returns null if this submission can't be read; throws LeetCodeAuthError if
+ * the session itself is invalid, so the scanner can stop.
  */
 export async function getSubmissionDetails(submissionId: number) {
   try {
@@ -325,7 +344,8 @@ export async function getSubmissionDetails(submissionId: number) {
     }>(SUBMISSION_DETAILS_QUERY, { submissionId });
     return data.submissionDetails;
   } catch (err) {
-    // Note: This often fails if the submission is private or the session is invalid
+    if (err instanceof LeetCodeAuthError) throw err;
+    // Note: This often fails if the submission is private
     return null;
   }
 }
@@ -337,7 +357,7 @@ export async function getSubmissionDetails(submissionId: number) {
 export async function getLatestSubmissionId(): Promise<number | null> {
   // We use the user's example user as a high-activity reference
   const submissions = await getRecentAcceptedSubmissions("astitvaraj", 1);
-  if (submissions.length > 0) {
+  if (submissions?.length) {
     return parseInt(submissions[0].id, 10);
   }
   return null;

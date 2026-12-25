@@ -9,6 +9,7 @@ import pushRouter from "./push";
 import logsRouter from "./logs";
 import adminRouter from "./admin";
 import pollerRouter from "./poller";
+import challengesRouter from "./challenges";
 
 const router: IRouter = Router();
 
@@ -22,5 +23,6 @@ router.use(pushRouter);
 router.use(logsRouter);
 router.use(adminRouter);
 router.use(pollerRouter);
+router.use(challengesRouter);
 
 export default router;

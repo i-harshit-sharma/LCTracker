@@ -11,7 +11,25 @@ if (!process.env.DATABASE_URL) {
 }
 
 export const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+
+// Without a listener, an idle connection dropping (e.g. a DB restart) is an
+// unhandled "error" event and kills the process. The pool replaces the client.
+pool.on("error", (err) => {
+  console.error("Idle Postgres client error:", err.message);
+});
+
 export const db = drizzle(pool, { schema });
 
 export * from "./schema";
-export { sql, eq, desc, gte, lt, and, inArray, lte } from "drizzle-orm";
+export {
+  sql,
+  eq,
+  desc,
+  gte,
+  lt,
+  and,
+  or,
+  inArray,
+  isNull,
+  lte,
+} from "drizzle-orm";

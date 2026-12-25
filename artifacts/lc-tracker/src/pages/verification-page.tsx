@@ -70,7 +70,7 @@ export default function VerificationPage() {
       toast({
         variant: "destructive",
         title: "Update failed",
-        description: err.response?.data?.error || "Could not update username",
+        description: err.data?.error || "Could not update username",
       });
     }
   };
@@ -109,7 +109,7 @@ export default function VerificationPage() {
         variant: "destructive",
         title: "Verification failed",
         description:
-          err.response?.data?.error ||
+          err.data?.error ||
           "Could not verify account. Please check the token.",
       });
     }

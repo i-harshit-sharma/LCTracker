@@ -11,6 +11,9 @@ import type {
 import type {
   ActivityFeedItem,
   ActivityStats,
+  Challenge,
+  ChallengeDetail,
+  CreateChallengeBody,
   CreateFollowBody,
   DbProfileSummary,
   DeletePushSubscriptionBody,
@@ -183,7 +186,7 @@ export const markAllNotificationsRead = async (
     getMarkAllNotificationsReadUrl(),
     {
       ...options,
-      method: "PATCH",
+      method: "PUT",
     },
   );
 };
@@ -211,7 +214,7 @@ export const markNotificationRead = async (
 ): Promise<Notification> => {
   return customFetch<Notification>(getMarkNotificationReadUrl(id), {
     ...options,
-    method: "PATCH",
+    method: "PUT",
   });
 };
 
@@ -371,7 +374,7 @@ export const updatePreferences = async (
 ): Promise<Preferences> => {
   return customFetch<Preferences>(getUpdatePreferencesUrl(), {
     ...options,
-    method: "PATCH",
+    method: "PUT",
     headers: { "Content-Type": "application/json", ...options?.headers },
     body: JSON.stringify(updatePreferencesBody),
   });
@@ -571,7 +574,7 @@ export const getGetDbProfileSummaryUrl = (
   const query = new URLSearchParams();
   if (params?.period !== undefined) query.append("period", params.period);
   const qs = query.toString();
-  return `/api/profiles/${username}/summary${qs ? `?${qs}` : ""}`;
+  return `/api/profiles/${username}/db-summary${qs ? `?${qs}` : ""}`;
 };
 
 export const getDbProfileSummary = async (
@@ -673,3 +676,65 @@ export const useSaveProfileToDb = (options?: {
     ...options?.mutation,
   });
 };
+
+// ─── Challenges ──────────────────────────────────────────────────────────────
+
+export const getListChallengesQueryKey = () => [`/api/challenges`] as const;
+
+export function useListChallenges(): UseQueryResult<
+  Challenge[],
+  ErrorType<void>
+> {
+  return useQuery({
+    queryKey: getListChallengesQueryKey(),
+    queryFn: () =>
+      customFetch<Challenge[]>(`/api/challenges`, { method: "GET" }),
+  });
+}
+
+export const getGetChallengeQueryKey = (id: number) =>
+  [`/api/challenges/${id}`] as const;
+
+export function useGetChallenge(
+  id: number,
+): UseQueryResult<ChallengeDetail, ErrorType<void>> {
+  return useQuery({
+    queryKey: getGetChallengeQueryKey(id),
+    queryFn: () =>
+      customFetch<ChallengeDetail>(`/api/challenges/${id}`, { method: "GET" }),
+  });
+}
+
+export const useCreateChallenge = (): UseMutationResult<
+  Challenge,
+  ErrorType<{ error?: string }>,
+  { data: CreateChallengeBody }
+> =>
+  useMutation({
+    mutationFn: ({ data }) =>
+      customFetch<Challenge>(`/api/challenges`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      }),
+  });
+
+export const useDeleteChallenge = (): UseMutationResult<
+  void,
+  ErrorType<{ error?: string }>,
+  { id: number }
+> =>
+  useMutation({
+    mutationFn: ({ id }) =>
+      customFetch<void>(`/api/challenges/${id}`, { method: "DELETE" }),
+  });
+
+export const useLeaveChallenge = (): UseMutationResult<
+  void,
+  ErrorType<{ error?: string }>,
+  { id: number }
+> =>
+  useMutation({
+    mutationFn: ({ id }) =>
+      customFetch<void>(`/api/challenges/${id}/leave`, { method: "POST" }),
+  });

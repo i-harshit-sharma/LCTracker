@@ -8,13 +8,8 @@ import {
   ContactShadows,
 } from "@react-three/drei";
 import * as THREE from "three";
-import {
-  format,
-  subDays,
-  eachDayOfInterval,
-  startOfWeek,
-  isSameDay,
-} from "date-fns";
+import { format, eachDayOfInterval, startOfWeek, isSameDay } from "date-fns";
+import { lastYearOfDays } from "@/lib/utcDays";
 
 interface BuildingProps {
   position: [number, number, number];
@@ -53,17 +48,12 @@ interface ContributionCityProps {
 }
 
 export function ContributionCity({ data }: ContributionCityProps) {
-  const days = useMemo(() => {
-    const end = new Date();
-    const start = subDays(end, 364);
-    return eachDayOfInterval({ start, end });
-  }, []);
+  const days = useMemo(() => lastYearOfDays(), []);
 
   const dataMap = useMemo(() => {
     const map = new Map<string, number>();
     data.forEach((d) => {
-      const dateKey = format(new Date(d.date), "yyyy-MM-dd");
-      map.set(dateKey, d.count);
+      map.set(d.date, d.count);
     });
     return map;
   }, [data]);

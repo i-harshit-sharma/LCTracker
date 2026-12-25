@@ -17,7 +17,9 @@ import {
   DeletePushSubscriptionResponse,
 } from "@workspace/api-zod";
 import { requireAuth } from "../lib/auth";
+import { pushLimiter } from "../lib/rateLimit";
 import { logger } from "../lib/logger";
+import { isPushServiceEndpoint } from "../lib/pushEndpoint";
 import posthog from "../lib/posthog";
 
 const router: IRouter = Router();
@@ -36,37 +38,51 @@ router.get("/push/vapid-public-key", (req, res): void => {
 
 // ── POST /api/push/subscribe ──────────────────────────────────────────────────
 
-router.post("/push/subscribe", requireAuth, async (req, res): Promise<void> => {
-  const userId = (req as any).userId as string;
+router.post(
+  "/push/subscribe",
+  requireAuth,
+  pushLimiter,
+  async (req, res): Promise<void> => {
+    const userId = (req as any).userId as string;
 
-  const parsed = SavePushSubscriptionBody.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.message });
-    return;
-  }
+    const parsed = SavePushSubscriptionBody.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
 
-  const { endpoint, p256dh, auth } = parsed.data;
+    const { endpoint, p256dh, auth } = parsed.data;
 
-  // Upsert — update userId/keys if the endpoint already exists
-  await db
-    .insert(pushSubscriptionsTable)
-    .values({ userId, endpoint, p256dh, auth })
-    .onConflictDoUpdate({
-      target: pushSubscriptionsTable.endpoint,
-      set: { userId, p256dh, auth },
+    if (!isPushServiceEndpoint(endpoint)) {
+      logger.warn(
+        { userId },
+        "Rejected push subscription with unsupported endpoint",
+      );
+      res.status(400).json({ error: "Unsupported push service" });
+      return;
+    }
+
+    // Upsert — update userId/keys if the endpoint already exists
+    await db
+      .insert(pushSubscriptionsTable)
+      .values({ userId, endpoint, p256dh, auth })
+      .onConflictDoUpdate({
+        target: pushSubscriptionsTable.endpoint,
+        set: { userId, p256dh, auth },
+      });
+
+    logger.info({ userId, endpoint }, "Push subscription saved");
+    res.json(SavePushSubscriptionResponse.parse({ success: true }));
+
+    posthog.capture({
+      distinctId: userId,
+      event: "Push Subscribed",
+      properties: {
+        endpoint,
+      },
     });
-
-  logger.info({ userId, endpoint }, "Push subscription saved");
-  res.json(SavePushSubscriptionResponse.parse({ success: true }));
-
-  posthog.capture({
-    distinctId: userId,
-    event: "Push Subscribed",
-    properties: {
-      endpoint,
-    },
-  });
-});
+  },
+);
 
 // ── DELETE /api/push/subscribe ────────────────────────────────────────────────
 
@@ -111,22 +127,27 @@ router.delete(
 
 import { sendPushNotificationsForUser } from "../lib/pushNotification";
 
-router.post("/push/mock", requireAuth, async (req, res): Promise<void> => {
-  const userId = (req as any).userId as string;
+router.post(
+  "/push/mock",
+  requireAuth,
+  pushLimiter,
+  async (req, res): Promise<void> => {
+    const userId = (req as any).userId as string;
 
-  await sendPushNotificationsForUser(userId, {
-    title: "🔔 Push Notifications Enabled!",
-    body: "You'll now get alerts when friends solve problems. Happy coding! 🚀",
-    url: "https://leetcode.com/problemset/all/",
-    icon: "/logo.svg",
-  });
+    await sendPushNotificationsForUser(userId, {
+      title: "🔔 Push Notifications Enabled!",
+      body: "You'll now get alerts when friends solve problems. Happy coding! 🚀",
+      url: "https://leetcode.com/problemset/all/",
+      icon: "/logo.svg",
+    });
 
-  res.json({ success: true });
+    res.json({ success: true });
 
-  posthog.capture({
-    distinctId: userId,
-    event: "Mock Push Sent",
-  });
-});
+    posthog.capture({
+      distinctId: userId,
+      event: "Mock Push Sent",
+    });
+  },
+);
 
 export default router;

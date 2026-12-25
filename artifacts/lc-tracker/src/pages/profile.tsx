@@ -2,6 +2,7 @@ import { Link, useParams } from "wouter";
 import {
   ExternalLink,
   ArrowLeft,
+  Flame,
   Target,
   UserPlus,
   UserMinus,
@@ -140,6 +141,7 @@ export default function ProfilePage() {
     data: profile,
     isLoading,
     isError,
+    error,
   } = useGetLeetcodeProfile(username!, {
     query: {
       enabled: !!username,
@@ -284,7 +286,11 @@ export default function ProfilePage() {
           </div>
         ) : isError || !profile ? (
           <div className="py-20 text-center">
-            <p className="text-muted-foreground">Profile not found.</p>
+            <p className="text-muted-foreground">
+              {error?.status === 429
+                ? "Too many profile lookups. Please try again in a few minutes."
+                : "Profile not found."}
+            </p>
             <Link href="/dashboard">
               <span className="text-primary hover:underline cursor-pointer text-sm mt-2 block">
                 Go back
@@ -396,7 +402,28 @@ export default function ProfilePage() {
                   </span>
                 </CardTitle>
               </CardHeader>
-              <CardContent className="pb-6">
+              <CardContent className="pb-6 space-y-4">
+                <p
+                  className="flex flex-wrap items-center gap-x-1.5 text-sm"
+                  title="Days in a row (UTC) with a solve, counted from the solves tracked here"
+                  data-testid="text-profile-streak"
+                >
+                  <Flame
+                    className={`h-4 w-4 ${profile.streak.current ? "text-orange-500" : "text-muted-foreground"}`}
+                    aria-hidden="true"
+                  />
+                  <span className="font-medium">
+                    {profile.streak.current
+                      ? `${profile.streak.current}-day streak`
+                      : "No active streak"}
+                  </span>
+                  {profile.streak.longest > profile.streak.current && (
+                    <span className="text-muted-foreground">
+                      · Longest: {profile.streak.longest}{" "}
+                      {profile.streak.longest === 1 ? "day" : "days"}
+                    </span>
+                  )}
+                </p>
                 <HeatmapWrapper username={username!} />
               </CardContent>
             </Card>

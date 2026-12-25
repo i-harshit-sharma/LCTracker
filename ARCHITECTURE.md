@@ -31,6 +31,8 @@ The system uses **PostgreSQL** as its primary data store, managed via **Drizzle 
 - **Follows**: Maps users to the LeetCode usernames they are tracking. It also caches basic profile data (avatar, display name) to minimize external API calls.
 - **Solved Problems**: A log of every problem solved by tracked users. Each entry is de-duplicated using the problem's slug and submission ID.
 - **Notifications**: In-app alerts triggered when followed users solve problems or achieve milestones.
+- **Challenges**: Contests between a user and people they follow: most problems solved between two UTC dates wins. Scores are computed on read; after each poll cycle, participants hear about a new leader or the result.
+- **Streaks**: Consecutive UTC days with a solve, computed on read from `solved_problems`. Users can opt in to a daily push reminder (`streak_reminder_hour`).
 - **Scanner Metadata**: Tracks the status of the synchronization engine (last run time, success/failure).
 
 ---

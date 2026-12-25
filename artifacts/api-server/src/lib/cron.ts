@@ -1,7 +1,7 @@
 /**
  * cron.ts — Scheduled jobs
  *
- * Two recurring tasks:
+ * Three recurring tasks:
  *
  *   1. Per-user digest — fires every minute.
  *      Looks up which users have (digestHour, digestMinute) matching the current
@@ -9,7 +9,9 @@
  *      in local Indian time.
  *      This gives minute-level granularity for each user's chosen send time.
  *
- *   2. Polling heartbeat — fires every 5 minutes as a safety net.
+ *   2. Streak reminders — fires every hour, for users who picked that UTC hour.
+ *
+ *   3. Polling heartbeat — fires every 5 minutes as a safety net.
  *      The poller.ts module also manages its own setTimeout loop, but this
  *      cron expression provides a reliable fallback in case the setTimeout
  *      chain ever breaks (e.g. unhandled promise rejection).
@@ -22,6 +24,7 @@ import { db, userPreferencesTable, and, eq } from "@workspace/db";
 
 import { sendDailyDigests } from "./emailDigest";
 import { runPollCycle } from "./poller";
+import { sendStreakReminders } from "./streakReminder";
 import { logger } from "./logger";
 import posthog from "./posthog";
 
@@ -81,6 +84,19 @@ export function startCronJobs(): void {
     { timezone: "UTC" },
   );
 
+  // ─── Streak reminders: every hour ─────────────────────────────────────────
+  cron.schedule(
+    "0 * * * *",
+    async () => {
+      try {
+        await sendStreakReminders(new Date());
+      } catch (err) {
+        logger.error({ err }, "Cron: streak reminders failed");
+      }
+    },
+    { timezone: "UTC" },
+  );
+
   // ─── Poll fallback every 5 minutes ────────────────────────────────────────
   cron.schedule("*/5 * * * *", async () => {
     logger.debug("Cron: poll heartbeat");
@@ -96,6 +112,6 @@ export function startCronJobs(): void {
   });
 
   logger.info(
-    "Cron jobs registered (digest per-minute with user schedules, poll every 5 min)",
+    "Cron jobs registered (digest per-minute with user schedules, streak reminders hourly, poll every 5 min)",
   );
 }

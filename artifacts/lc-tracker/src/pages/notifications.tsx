@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Navbar } from "@/components/Navbar";
 import { DifficultyBadge } from "@/components/DifficultyBadge";
+import { StreakReminderSetting } from "@/components/StreakReminderSetting";
 import { useToast } from "@/hooks/use-toast";
 import {
   useListNotifications,
@@ -71,7 +72,7 @@ async function apiSubscribe(
   sub: PushSubscriptionJSON,
 ): Promise<void> {
   const keys = sub.keys as { p256dh: string; auth: string };
-  await fetch(`${API_BASE}/api/push/subscribe`, {
+  const res = await fetch(`${API_BASE}/api/push/subscribe`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -83,6 +84,7 @@ async function apiSubscribe(
       auth: keys.auth,
     }),
   });
+  if (!res.ok) throw new Error("Failed to save push subscription");
 }
 
 async function apiUnsubscribe(token: string, endpoint: string): Promise<void> {
@@ -174,7 +176,15 @@ function PushNotificationSettingsCard() {
       // Persist to API
       const token = await getToken();
       if (token) {
-        await apiSubscribe(token, sub.toJSON());
+        try {
+          await apiSubscribe(token, sub.toJSON());
+        } catch (err) {
+          // Don't leave the browser subscribed (and the UI "active") to a
+          // subscription the server never saved
+          await sub.unsubscribe();
+          setCurrentSub(null);
+          throw err;
+        }
         // Send a mock notification to verify setup
         await apiSendMockNotification(token);
         toast({ title: "🔔 Push notifications enabled!" });
@@ -264,6 +274,7 @@ function PushNotificationSettingsCard() {
               <Smartphone className="h-3.5 w-3.5 mr-1.5" />
               {loading ? "Disabling…" : "Disable push notifications"}
             </Button>
+            <StreakReminderSetting />
           </div>
         ) : (
           <div className="space-y-3">
@@ -603,6 +614,14 @@ export default function NotificationsPage() {
                       <div className="flex flex-wrap items-center gap-2 mt-1.5">
                         {notif.difficulty && (
                           <DifficultyBadge difficulty={notif.difficulty} />
+                        )}
+                        {notif.type === "challenge" && (
+                          <Link
+                            href="/challenges"
+                            className="text-xs text-primary hover:underline"
+                          >
+                            View challenges
+                          </Link>
                         )}
                         {notif.problemSlug && (
                           <div className="flex items-center gap-2">

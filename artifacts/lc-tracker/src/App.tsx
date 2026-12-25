@@ -22,6 +22,8 @@ import NotificationsPage from "@/pages/notifications";
 import ProfilePage from "@/pages/profile";
 import CreatePage from "@/pages/create-page";
 import VerificationPage from "@/pages/verification-page";
+import ChallengesPage from "@/pages/challenges";
+import ChallengePage from "@/pages/challenge";
 import SkylinePage from "@/pages/skyline";
 import { useGetPreferences } from "@workspace/api-client-react";
 
@@ -201,6 +203,14 @@ function Router() {
         <Route
           path="/profiles/:username"
           component={() => <ProtectedRoute component={ProfilePage} />}
+        />
+        <Route
+          path="/challenges"
+          component={() => <ProtectedRoute component={ChallengesPage} />}
+        />
+        <Route
+          path="/challenges/:id"
+          component={() => <ProtectedRoute component={ChallengePage} />}
         />
         <Route
           path="/skyline"

@@ -17,6 +17,7 @@ import {
   useGetLeaderboard,
   getGetLeaderboardQueryOptions,
   useGetPreferences,
+  useListChallenges,
 } from "@workspace/api-client-react";
 import { useQueries } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -42,6 +43,7 @@ import {
   differenceInDays,
   addWeeks,
   addDays,
+  parseISO,
 } from "date-fns";
 
 interface OvertakingEvent {
@@ -84,6 +86,17 @@ const colors = ["#f97316", "#06b6d4", "#10b981", "#6366f1", "#f43f5e"];
 export function PredictionsGraph() {
   const { data: prefs } = useGetPreferences();
   const myUsername = prefs?.leetcodeUsername;
+
+  // Race toward the end of the active challenge that ends first, or else look
+  // 30 days ahead
+  const { data: challenges } = useListChallenges();
+  const targetDate = useMemo(() => {
+    const endDates = challenges
+      ?.filter((c) => c.status === "active")
+      .map((c) => c.endDate)
+      .sort();
+    return endDates?.length ? parseISO(endDates[0]) : addDays(new Date(), 30);
+  }, [challenges]);
 
   const [visibleUsers, setVisibleUsers] = useState<Set<string>>(new Set());
   const [hasInitializedVisibility, setHasInitializedVisibility] =
@@ -138,7 +151,10 @@ export function PredictionsGraph() {
         try {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed)) {
-            setVisibleUsers(new Set(parsed));
+            // Usernames saved by older versions may contain capitals
+            setVisibleUsers(
+              new Set(parsed.map((u) => String(u).toLowerCase())),
+            );
           } else {
             setVisibleUsers(
               new Set(currentLeaderboard.map((u) => u.leetcodeUsername)),
@@ -205,7 +221,6 @@ export function PredictionsGraph() {
       return { chartData: [], events: [], stats: [], challenge: null };
     }
 
-    const targetDate = new Date("2026-07-15");
     const daysRemaining = Math.max(1, differenceInDays(targetDate, new Date()));
 
     // Calculate average velocity for each user across the last 3 weeks (moving average)
@@ -251,7 +266,7 @@ export function PredictionsGraph() {
         const growthRate = (velocity / (total || 1)) * 100;
         const gap = total - myTotal;
 
-        // Calculate daily rate to beat this specific user by July 15, 2026
+        // Calculate daily rate to beat this specific user by the target date
         const targetDailyVelocity = velocity / 7;
         const myDailyVelocity =
           (userVelocityMap.get(myUsername || "") || 0) / 7;
@@ -450,6 +465,7 @@ export function PredictionsGraph() {
     myUsername,
     sortBy,
     projectionDays,
+    targetDate,
   ]);
 
   const {
@@ -964,7 +980,7 @@ export function PredictionsGraph() {
                       ) : (
                         <>
                           <span className="text-[9px] text-emerald-500/80 uppercase font-bold">
-                            To Beat (15 July)
+                            To Beat ({format(targetDate, "d MMM")})
                           </span>
                           <span className="text-[10px] font-bold text-emerald-500">
                             {stat.requiredDailyRate.toFixed(2)}/d

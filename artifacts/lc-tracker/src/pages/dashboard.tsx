@@ -1086,6 +1086,7 @@ export default function DashboardPage() {
                         displayName: myDbSummary.displayName ?? null,
                         avatarUrl: myDbSummary.avatarUrl ?? null,
                         solvedInPeriod: myCount,
+                        currentStreak: myDbSummary.currentStreak,
                         _isMe: true,
                       };
                       const insertIdx = merged.findIndex(
@@ -1164,6 +1165,22 @@ export default function DashboardPage() {
                                   {isMe && (
                                     <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-primary text-primary-foreground leading-none">
                                       You
+                                    </span>
+                                  )}
+                                  {!!entry.currentStreak && (
+                                    <span
+                                      className="shrink-0 flex items-center gap-0.5 text-xs font-medium text-orange-500"
+                                      title={`${entry.currentStreak}-day streak`}
+                                      data-testid={`streak-${entry.leetcodeUsername}`}
+                                    >
+                                      <Flame
+                                        className="h-3 w-3"
+                                        aria-hidden="true"
+                                      />
+                                      <span aria-hidden="true">
+                                        {entry.currentStreak}
+                                      </span>
+                                      <span className="sr-only">{`${entry.currentStreak}-day streak`}</span>
                                     </span>
                                   )}
                                 </div>

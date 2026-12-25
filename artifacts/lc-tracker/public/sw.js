@@ -36,7 +36,7 @@ self.addEventListener("push", (event) => {
     icon: payload.icon ?? "/logo.svg",
     badge: "/logo.svg",
     data: { url: payload.url ?? "https://leetcode.com/" },
-    tag: "lc-solve-notification", // collapse multiple into one banner
+    tag: payload.tag ?? "lc-solve-notification", // collapse multiple into one banner
     renotify: true,
     requireInteraction: false,
   };

@@ -12,9 +12,11 @@ import {
   UpdatePreferencesBody,
 } from "@workspace/api-zod";
 import { requireAuth } from "../lib/auth";
+import { leetcodeLimiter } from "../lib/rateLimit";
 import { serializeDates } from "../lib/serialize";
 import posthog from "../lib/posthog";
 import { getLeetCodeProfile } from "../lib/leetcode";
+import { backfillUserProblems } from "../lib/poller";
 import crypto from "crypto";
 
 const router: IRouter = Router();
@@ -83,6 +85,7 @@ router.put("/preferences", requireAuth, async (req, res): Promise<void> => {
     emailEnabled,
     leetcodeUsername,
     onboardingCompleted,
+    streakReminderHour,
   } = parsed.data;
 
   const patch: any = { updatedAt: new Date() };
@@ -91,6 +94,8 @@ router.put("/preferences", requireAuth, async (req, res): Promise<void> => {
   if (emailEnabled !== undefined) patch.emailEnabled = emailEnabled;
   if (onboardingCompleted !== undefined)
     patch.onboardingCompleted = onboardingCompleted;
+  if (streakReminderHour !== undefined)
+    patch.streakReminderHour = streakReminderHour;
   if (leetcodeUsername !== undefined) {
     const newUsername = leetcodeUsername
       ? leetcodeUsername.trim().toLowerCase()
@@ -120,6 +125,7 @@ router.put("/preferences", requireAuth, async (req, res): Promise<void> => {
       digestMinute: digestMinute ?? 0,
       emailEnabled: emailEnabled ?? true,
       onboardingCompleted: onboardingCompleted ?? false,
+      streakReminderHour: streakReminderHour ?? null,
       leetcodeUsername: leetcodeUsername
         ? leetcodeUsername.trim().toLowerCase()
         : null,
@@ -150,6 +156,7 @@ router.put("/preferences", requireAuth, async (req, res): Promise<void> => {
 router.post(
   "/preferences/verify",
   requireAuth,
+  leetcodeLimiter,
   async (req, res): Promise<void> => {
     const userId = (req as any).userId as string;
 
@@ -205,6 +212,11 @@ router.post(
       })
       .where(eq(userPreferencesTable.userId, userId))
       .returning();
+
+    // Load their own history in the background; the poller retries if it fails
+    backfillUserProblems(prefs.leetcodeUsername).catch((err) =>
+      req.log.error({ err, userId }, "Background backfill failed"),
+    );
 
     res.json(GetPreferencesResponse.parse(serializeDates(updated)));
 

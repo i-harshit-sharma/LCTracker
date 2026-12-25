@@ -43,6 +43,9 @@ export const userPreferencesTable = pgTable("user_preferences", {
   /** Whether the user has completed the onboarding product tour. */
   onboardingCompleted: boolean("onboarding_completed").notNull().default(false),
 
+  /** UTC hour (0-23) of the daily streak reminder push. Null means off. */
+  streakReminderHour: integer("streak_reminder_hour"),
+
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
