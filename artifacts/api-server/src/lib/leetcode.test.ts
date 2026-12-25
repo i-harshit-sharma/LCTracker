@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { getRecentAcceptedSubmissions, getLeetCodeProfile } from "./leetcode";
+import {
+  getRecentAcceptedSubmissions,
+  getLeetCodeProfile,
+  getSubmissionDetails,
+  LeetCodeAuthError,
+} from "./leetcode";
 
 // Mock global fetch
 global.fetch = vi.fn();
@@ -41,7 +46,7 @@ describe("leetcode api client", () => {
       );
     });
 
-    it("should return an empty array on failure", async () => {
+    it("should return null on failure, not an empty list", async () => {
       vi.useFakeTimers();
       (fetch as any).mockResolvedValue({
         ok: false,
@@ -52,8 +57,33 @@ describe("leetcode api client", () => {
       await vi.runAllTimersAsync();
       const result = await promise;
 
-      expect(result).toEqual([]);
+      expect(result).toBeNull();
       vi.useRealTimers();
+    });
+  });
+
+  describe("getSubmissionDetails", () => {
+    const respondWithError = (message: string) =>
+      (fetch as any).mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ errors: [{ message }] }),
+      });
+
+    it("should throw on an expired session without retrying", async () => {
+      respondWithError("User is not authenticated");
+
+      await expect(getSubmissionDetails(1)).rejects.toBeInstanceOf(
+        LeetCodeAuthError,
+      );
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("should return null when only this submission is off limits", async () => {
+      respondWithError("You do not have permission");
+
+      await expect(getSubmissionDetails(1)).resolves.toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -29,9 +29,20 @@ import {
 } from "@workspace/api-zod";
 import { requireAuth } from "../lib/auth";
 import { serializeDates } from "../lib/serialize";
+import { getStreaks, NO_STREAK } from "../lib/streak";
 import posthog from "../lib/posthog";
 
 const router: IRouter = Router();
+
+async function addStreaks<T extends { leetcodeUsername: string }>(
+  entries: T[],
+): Promise<(T & { currentStreak: number })[]> {
+  const streaks = await getStreaks(entries.map((e) => e.leetcodeUsername));
+  return entries.map((e) => ({
+    ...e,
+    currentStreak: (streaks.get(e.leetcodeUsername) ?? NO_STREAK).current,
+  }));
+}
 
 router.get("/activity", requireAuth, async (req, res): Promise<void> => {
   const userId = (req as any).userId as string;
@@ -328,7 +339,11 @@ router.get(
         .sort((a, b) => b.solvedInPeriod - a.solvedInPeriod)
         .slice(0, 50);
 
-      res.json(GetLeaderboardResponse.parse(serializeDates(leaderboard)));
+      res.json(
+        GetLeaderboardResponse.parse(
+          serializeDates(await addStreaks(leaderboard)),
+        ),
+      );
       return;
     }
 
@@ -407,7 +422,11 @@ router.get(
       .sort((a, b) => b.solvedInPeriod - a.solvedInPeriod)
       .slice(0, 50);
 
-    res.json(GetLeaderboardResponse.parse(serializeDates(leaderboard)));
+    res.json(
+      GetLeaderboardResponse.parse(
+        serializeDates(await addStreaks(leaderboard)),
+      ),
+    );
 
     posthog.capture({
       distinctId: userId,

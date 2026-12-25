@@ -6,6 +6,7 @@ import {
   LogOut,
   User,
   Map as MapIcon,
+  Trophy,
 } from "lucide-react";
 import { SiLeetcode } from "react-icons/si";
 import { useUser, useClerk } from "@clerk/react";
@@ -44,6 +45,7 @@ export function Navbar() {
     { href: "/dashboard", icon: LayoutDashboard, label: "Dashboard" },
     { href: "/skyline", icon: MapIcon, label: "Skyline" },
     { href: "/follows", icon: Users, label: "Following" },
+    { href: "/challenges", icon: Trophy, label: "Challenges" },
     {
       href: "/notifications",
       icon: Bell,
@@ -64,7 +66,7 @@ export function Navbar() {
         </Link>
 
         {/* Nav links */}
-        <nav className="hidden sm:flex items-center gap-1">
+        <nav className="hidden md:flex items-center gap-1">
           {navItems.map(({ href, icon: Icon, label, badge }) => {
             const active = location === href || location.startsWith(href + "/");
             return (
@@ -73,7 +75,7 @@ export function Navbar() {
                 href={href}
                 id={label === "Following" ? "tour-nav-follows" : undefined}
                 data-testid={`nav-link-${label.toLowerCase()}`}
-                className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                className={`relative flex items-center gap-1.5 px-2 lg:px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
                   active
                     ? "bg-primary/15 text-primary"
                     : "text-muted-foreground hover:text-foreground hover:bg-muted"
@@ -109,7 +111,7 @@ export function Navbar() {
               ) : (
                 <User className="h-4 w-4" />
               )}
-              <span className="hidden md:block text-sm max-w-[120px] truncate">
+              <span className="hidden lg:block text-sm max-w-[120px] truncate">
                 {user?.fullName ??
                   user?.emailAddresses?.[0]?.emailAddress ??
                   "Account"}
@@ -130,7 +132,7 @@ export function Navbar() {
       </div>
 
       {/* Mobile nav */}
-      <div className="sm:hidden border-t border-border flex">
+      <div className="md:hidden border-t border-border flex">
         {navItems.map(({ href, icon: Icon, label, badge }) => {
           const active = location === href || location.startsWith(href + "/");
           return (

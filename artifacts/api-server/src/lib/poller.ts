@@ -2,7 +2,8 @@
  * poller.ts — Background polling worker for LeetCode submissions
  *
  * This module implements the core polling loop that:
- *   1. Loads all unique LeetCode usernames that at least one user follows
+ *   1. Loads all unique LeetCode usernames that at least one user follows, that
+ *      a user has verified as their own, or that take part in a challenge
  *   2. For each username, fetches the last N accepted submissions from LeetCode
  *   3. Compares against what we already have in solved_problems
  *   4. Persists any new solved problems to the DB
@@ -40,8 +41,11 @@ import {
   LeetCodeAuthError,
   sleep,
   INTER_USER_DELAY_MS,
+  type LCFollowingEntry,
+  type LCProfile,
   type LCSubmission,
 } from "./leetcode";
+import { announceChallenges, getChallengeUsernames } from "./challenges";
 import { logger } from "./logger";
 import { sendPushNotificationsForUser } from "./pushNotification";
 import posthog from "./posthog";
@@ -59,8 +63,83 @@ let isRunning = false;
 let lastRunAt: Date | null = null;
 let lastRunDurationMs: number | null = null;
 
+interface VerifiedUser {
+  userId: string;
+  leetcodeUsername: string;
+}
+
 /**
- * Runs a single complete poll cycle across all followed LeetCode usernames.
+ * Loads everyone whose solves we track: usernames someone follows, the verified
+ * users themselves, and participants of open challenges (who may have been
+ * unfollowed since). Usernames are lowercase and unique.
+ */
+async function getTrackedUsers(): Promise<{
+  usernames: string[];
+  verifiedUsers: VerifiedUser[];
+}> {
+  const followRows = await db
+    .selectDistinct({ leetcodeUsername: followsTable.leetcodeUsername })
+    .from(followsTable);
+  const verifiedRows = await db
+    .select({
+      userId: userPreferencesTable.userId,
+      leetcodeUsername: userPreferencesTable.leetcodeUsername,
+    })
+    .from(userPreferencesTable)
+    .where(eq(userPreferencesTable.isVerified, true));
+
+  const verifiedUsers = verifiedRows.flatMap((r) =>
+    r.leetcodeUsername
+      ? [
+          {
+            userId: r.userId,
+            leetcodeUsername: r.leetcodeUsername.toLowerCase(),
+          },
+        ]
+      : [],
+  );
+  const usernames = new Set([
+    ...followRows.map((r) => r.leetcodeUsername.toLowerCase()),
+    ...verifiedUsers.map((u) => u.leetcodeUsername),
+    ...(await getChallengeUsernames()),
+  ]);
+  return { usernames: [...usernames], verifiedUsers };
+}
+
+/** Whether the poller keeps this username's solves and profile up to date. */
+export async function isTracked(username: string): Promise<boolean> {
+  return (await getTrackedUsers()).usernames.includes(username);
+}
+
+/** Removes verification from users whose LeetCode profile became private. */
+async function unverifyPrivateUsers(users: VerifiedUser[]): Promise<void> {
+  for (const user of users) {
+    logger.info(
+      { username: user.leetcodeUsername, userId: user.userId },
+      "Verified user profile has become private. Unverifying user.",
+    );
+    await db
+      .update(userPreferencesTable)
+      .set({
+        isVerified: false,
+        verificationToken: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(userPreferencesTable.userId, user.userId));
+
+    posthog.capture({
+      distinctId: user.userId,
+      event: "User Unverified",
+      properties: {
+        leetcodeUsername: user.leetcodeUsername,
+        reason: "private_profile",
+      },
+    });
+  }
+}
+
+/**
+ * Runs a single complete poll cycle across all tracked LeetCode usernames.
  * Safe to call manually (e.g. from tests or admin endpoints).
  */
 export async function runPollCycle(): Promise<void> {
@@ -79,17 +158,28 @@ export async function runPollCycle(): Promise<void> {
   });
 
   try {
-    // 1. Gather every unique LeetCode username that anyone is following
-    const followRows = await db
-      .selectDistinct({ leetcodeUsername: followsTable.leetcodeUsername })
-      .from(followsTable);
-
-    const usernames = followRows.map((r) => r.leetcodeUsername);
+    // 1. Poll every tracked username
+    const { usernames, verifiedUsers } = await getTrackedUsers();
     logger.info({ count: usernames.length }, "Polling LeetCode usernames");
 
     for (const username of usernames) {
       try {
-        await pollUser(username);
+        const profile = await getLeetCodeProfile(username);
+        if (profile) {
+          if (profile.isPrivate) {
+            await unverifyPrivateUsers(
+              verifiedUsers.filter((u) => u.leetcodeUsername === username),
+            );
+          }
+          await pollUser(username, profile);
+        } else {
+          // Without the new counts, solves stored now would be counted again
+          // next time, as "Private" ones
+          logger.warn(
+            { username },
+            "Profile unavailable — skipping this cycle",
+          );
+        }
       } catch (err) {
         logger.error({ err, username }, "Unhandled error polling user");
       }
@@ -97,51 +187,11 @@ export async function runPollCycle(): Promise<void> {
       await sleep(INTER_USER_DELAY_MS);
     }
 
-    // 1.5 Check if verified users have made their profiles private
+    // 1.5 Tell challenge participants about a new leader or a result
     try {
-      const verifiedUsers = await db
-        .select({
-          userId: userPreferencesTable.userId,
-          leetcodeUsername: userPreferencesTable.leetcodeUsername,
-        })
-        .from(userPreferencesTable)
-        .where(eq(userPreferencesTable.isVerified, true));
-
-      logger.info(
-        { count: verifiedUsers.length },
-        "Checking verified users' profiles",
-      );
-
-      for (const user of verifiedUsers) {
-        if (!user.leetcodeUsername) continue;
-        const profile = await getLeetCodeProfile(user.leetcodeUsername);
-        if (profile && profile.isPrivate) {
-          logger.info(
-            { username: user.leetcodeUsername, userId: user.userId },
-            "Verified user profile has become private. Unverifying user.",
-          );
-          await db
-            .update(userPreferencesTable)
-            .set({
-              isVerified: false,
-              verificationToken: null,
-              updatedAt: new Date(),
-            })
-            .where(eq(userPreferencesTable.userId, user.userId));
-
-          posthog.capture({
-            distinctId: user.userId,
-            event: "User Unverified",
-            properties: {
-              leetcodeUsername: user.leetcodeUsername,
-              reason: "private_profile",
-            },
-          });
-        }
-        await sleep(INTER_USER_DELAY_MS);
-      }
+      await announceChallenges(new Date(startTime));
     } catch (err) {
-      logger.error({ err }, "Error checking verified users profile privacy");
+      logger.error({ err }, "Failed to announce challenges");
     }
 
     // 2. Run the global brute-force scanner to catch missing private solves
@@ -184,56 +234,54 @@ export async function runPollCycle(): Promise<void> {
  *   - Fetches recent accepted submissions
  *   - Stores new ones and fires notifications to all followers
  *   - Upserts shared profile metadata into leetcode_profiles table
+ *
+ * `profile` must be fetched before this is called, i.e. before the submissions.
+ * The other way round, a solve landing in between raises the count without
+ * being in the list, and would be recorded as "Private".
+ *
+ * `found` adds a submission the scanner found that may not be in the list.
  */
-async function pollUser(username: string): Promise<void> {
-  const [rawSubmissions, profile, following, oldProfile] = await Promise.all([
-    getRecentAcceptedSubmissions(username, 20),
-    getLeetCodeProfile(username),
-    getLeetCodeFollowing(username, 30),
-    db
-      .select()
-      .from(leetcodeProfilesTable)
-      .where(eq(leetcodeProfilesTable.username, username))
-      .limit(1)
-      .then((rows) => rows[0]),
-  ]);
+async function pollUser(
+  username: string,
+  profile: LCProfile,
+  found: LCSubmission[] = [],
+): Promise<void> {
+  const rawSubmissions = await getRecentAcceptedSubmissions(username, 20);
 
-  // 1. De-duplicate submissions by titleSlug early (keep most recent)
-  const submissions = deDuplicateSubmissions(rawSubmissions);
-
-  // 2. Upsert shared profile cache in leetcode_profiles (one row per username)
-  if (profile) {
-    await db
-      .insert(leetcodeProfilesTable)
-      .values({
-        username,
-        displayName: profile.realName ?? null,
-        avatarUrl: profile.userAvatar ?? null,
-        totalSolved: profile.totalSolved ?? null,
-        easySolved: profile.easySolved ?? null,
-        mediumSolved: profile.mediumSolved ?? null,
-        hardSolved: profile.hardSolved ?? null,
-        followingJson: following.length ? JSON.stringify(following) : null,
-        lastPolledAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: leetcodeProfilesTable.username,
-        set: {
-          displayName: profile.realName ?? null,
-          avatarUrl: profile.userAvatar ?? null,
-          totalSolved: profile.totalSolved ?? null,
-          easySolved: profile.easySolved ?? null,
-          mediumSolved: profile.mediumSolved ?? null,
-          hardSolved: profile.hardSolved ?? null,
-          followingJson: following.length ? JSON.stringify(following) : null,
-          lastPolledAt: new Date(),
-          updatedAt: new Date(),
-        },
-      });
+  // The stored profile counts are the baseline for spotting new solves. If the
+  // submissions fetch failed, leave that baseline alone so the next cycle still
+  // sees the increase, instead of recording real solves as "Private" ones.
+  if (!rawSubmissions) {
+    logger.warn({ username }, "Submissions unavailable — skipping this cycle");
+    return;
   }
 
-  // 3. Check which slugs we've already stored (to find genuinely new ones)
+  const [oldProfile] = await db
+    .select()
+    .from(leetcodeProfilesTable)
+    .where(eq(leetcodeProfilesTable.username, username))
+    .limit(1);
+
+  // Nothing stored for someone who has solved problems: they are new here, or
+  // an earlier backfill failed. Load their history instead of looking for news.
+  if (oldProfile?.totalSolved !== 0) {
+    const [anySolve] = await db
+      .select({ id: solvedProblemsTable.id })
+      .from(solvedProblemsTable)
+      .where(eq(solvedProblemsTable.leetcodeUsername, username))
+      .limit(1);
+    if (!anySolve) {
+      await backfillUserProblems(username);
+      return;
+    }
+  }
+
+  const following = await getLeetCodeFollowing(username, 30);
+
+  // 1. De-duplicate submissions by titleSlug early (keep most recent)
+  const submissions = deDuplicateSubmissions([...rawSubmissions, ...found]);
+
+  // 2. Check which slugs we've already stored (to find genuinely new ones)
   const slugs = submissions.map((s) => s.titleSlug);
   const existing =
     slugs.length > 0
@@ -256,7 +304,7 @@ async function pollUser(username: string): Promise<void> {
   // Identify "Unknown" solves if profile counts increased more than the submissions we found
   const allNewSubmissions: LCSubmission[] = [];
 
-  if (profile && oldProfile) {
+  if (oldProfile) {
     const diffs = [
       { key: "easySolved" as const, difficulty: "Easy" },
       { key: "mediumSolved" as const, difficulty: "Medium" },
@@ -270,6 +318,12 @@ async function pollUser(username: string): Promise<void> {
         difficulty: await getProblemDifficulty(s.titleSlug),
       })),
     );
+
+    // Public solves whose difficulty lookup failed. They explain a count increase
+    // better than an invented "Private" solve does, so use them up first.
+    const unresolved = newWithDiff
+      .filter((s) => !diffs.some((d) => d.difficulty === s.difficulty))
+      .sort((a, b) => Number(b.timestamp) - Number(a.timestamp));
 
     for (const { key, difficulty } of diffs) {
       const newVal = profile[key];
@@ -285,6 +339,7 @@ async function pollUser(username: string): Promise<void> {
         if (delta > 0) {
           // Take up to 'delta' most recent public submissions for this difficulty
           const accepted = matchingPublic.slice(0, delta);
+          accepted.push(...unresolved.splice(0, delta - accepted.length));
           allNewSubmissions.push(...accepted);
 
           // If delta > accepted, it means there are solves we can't see (private or hidden)
@@ -325,7 +380,11 @@ async function pollUser(username: string): Promise<void> {
     allNewSubmissions.push(...newSubmissions);
   }
 
-  if (!allNewSubmissions.length) {
+  // 3. Persist new solves and the new profile counts
+  const rows = await buildSolveRows(username, allNewSubmissions);
+  await saveSolvesAndProfile(username, rows, profile, following);
+
+  if (!rows.length) {
     logger.debug({ username }, "No new solved problems detected");
     return;
   }
@@ -344,10 +403,7 @@ async function pollUser(username: string): Promise<void> {
     },
   });
 
-  // 4. Persist new solved problems (shared helper used by backfill too)
-  const rows = await persistNewSubmissions(username, allNewSubmissions);
-
-  // 5. Filter for "recent" problems to notify about
+  // 4. Filter for "recent" problems to notify about
   const now = Date.now();
   const recentRows = rows.filter(
     (r) => now - r.solvedAt.getTime() <= NOTIFICATION_THRESHOLD_MS,
@@ -361,7 +417,7 @@ async function pollUser(username: string): Promise<void> {
     return;
   }
 
-  // 6. Fetch all Clerk user IDs that follow this username
+  // 5. Fetch all Clerk user IDs that follow this username
   const followers = await db
     .select({ userId: followsTable.userId })
     .from(followsTable)
@@ -369,7 +425,7 @@ async function pollUser(username: string): Promise<void> {
 
   if (!followers.length) return;
 
-  // 7. Create an in-app notification for each follower × each recent problem
+  // 6. Create an in-app notification for each follower × each recent problem
   const notifications = [];
   for (const row of recentRows) {
     for (const follower of followers) {
@@ -404,7 +460,7 @@ async function pollUser(username: string): Promise<void> {
     },
   });
 
-  // 8. Send browser push notifications to opted-in followers
+  // 7. Send browser push notifications to opted-in followers
   //    One push per follower, summarising all newly solved problems in a single message.
   //    If a user solved multiple problems we list up to 2 titles, then "and N more".
   const problemTitles = recentRows.map((r) => r.problemTitle);
@@ -449,11 +505,8 @@ function deDuplicateSubmissions(submissions: LCSubmission[]): LCSubmission[] {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Resolves difficulty for each submission, inserts them into solved_problems,
- * and returns the inserted rows. Skips duplicates via ON CONFLICT DO NOTHING.
- */
-async function persistNewSubmissions(
+/** Resolves difficulty for each submission and builds its solved_problems row. */
+async function buildSolveRows(
   username: string,
   newSubmissions: LCSubmission[],
 ) {
@@ -486,14 +539,50 @@ async function persistNewSubmissions(
     rows.push(...chunkRows);
   }
 
-  if (rows.length > 0) {
-    await db.insert(solvedProblemsTable).values(rows).onConflictDoNothing();
-  }
   return rows;
 }
 
 /**
- * Backfills a newly followed user's solved problems into the DB.
+ * Saves new solves together with the profile counts they were worked out from.
+ * If either fails, neither is saved, and the next cycle detects the same solves
+ * again. Skips duplicate solves via ON CONFLICT DO NOTHING.
+ */
+async function saveSolvesAndProfile(
+  username: string,
+  rows: Awaited<ReturnType<typeof buildSolveRows>>,
+  profile: LCProfile,
+  following?: LCFollowingEntry[], // left as stored when omitted
+): Promise<void> {
+  const counts = {
+    displayName: profile.realName ?? null,
+    avatarUrl: profile.userAvatar ?? null,
+    totalSolved: profile.totalSolved ?? null,
+    easySolved: profile.easySolved ?? null,
+    mediumSolved: profile.mediumSolved ?? null,
+    hardSolved: profile.hardSolved ?? null,
+    ...(following && {
+      followingJson: following.length ? JSON.stringify(following) : null,
+    }),
+    lastPolledAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  await db.transaction(async (tx) => {
+    if (rows.length > 0) {
+      await tx.insert(solvedProblemsTable).values(rows).onConflictDoNothing();
+    }
+    await tx
+      .insert(leetcodeProfilesTable)
+      .values({ username, ...counts })
+      .onConflictDoUpdate({
+        target: leetcodeProfilesTable.username,
+        set: counts,
+      });
+  });
+}
+
+/**
+ * Backfills a newly tracked user's solved problems into the DB.
  *
  * Strategy:
  *   1. Fetch the user's public profile to get their `totalSolved` count.
@@ -501,15 +590,21 @@ async function persistNewSubmissions(
  *      so we capture every problem they have ever solved (not just the last 100).
  *   3. Persist only the ones not already in the DB — no notifications, because
  *      these are historical solves the follower already knew about.
+ *   4. Save the profile counts too, so the next poll does not mistake the solves
+ *      stored here for new ones.
  *
- * Called once from the follow route immediately after the follow row is created.
+ * Called when someone is followed or verified, and by the poller for tracked
+ * users with no stored solves.
  */
 export async function backfillUserProblems(username: string): Promise<void> {
-  logger.info({ username }, "Backfilling solved problems for new follow");
+  logger.info({ username }, "Backfilling solved problems");
 
   // Step 1 — learn how many problems the user has solved so we request them all
   const profile = await getLeetCodeProfile(username);
-  const totalSolved = profile?.totalSolved ?? 0;
+  if (!profile) {
+    throw new Error(`Could not fetch the profile of ${username}`);
+  }
+  const totalSolved = profile.totalSolved ?? 0;
 
   // Add a small buffer in case submissions arrive between profile fetch and AC list fetch
   const limit = Math.max(totalSolved + 10, 20);
@@ -520,6 +615,10 @@ export async function backfillUserProblems(username: string): Promise<void> {
   );
 
   const rawSubmissions = await getRecentAcceptedSubmissions(username, limit);
+  if (!rawSubmissions) {
+    // Carrying on would record the user's whole history as "Private" solves
+    throw new Error(`Could not fetch submissions for ${username}`);
+  }
   // Step 2 — filter out slugs already stored in the DB
   const submissions = deDuplicateSubmissions(rawSubmissions);
   const slugs = submissions.map((s) => s.titleSlug);
@@ -592,16 +691,9 @@ export async function backfillUserProblems(username: string): Promise<void> {
     }
   }
 
-  if (!allSubmissions.length) {
-    logger.info(
-      { username },
-      "All submissions already stored — backfill skipped",
-    );
-    return;
-  }
-
   // Step 3 — persist everything that is genuinely new
-  const rows = await persistNewSubmissions(username, allSubmissions);
+  const rows = await buildSolveRows(username, allSubmissions);
+  await saveSolvesAndProfile(username, rows, profile);
   logger.info(
     { username, stored: rows.length, total: submissions.length },
     "Backfill complete",
@@ -675,16 +767,11 @@ async function runGlobalScanner(): Promise<void> {
       "Scanner: Starting scan range",
     );
 
-    // 3. Gather every unique LeetCode username that anyone is following
-    const followRows = await db
-      .selectDistinct({ leetcodeUsername: followsTable.leetcodeUsername })
-      .from(followsTable);
-    const trackedUsernames = new Set(
-      followRows.map((r) => r.leetcodeUsername.toLowerCase()),
-    );
+    // 3. Gather every username we track
+    const trackedUsernames = new Set((await getTrackedUsers()).usernames);
 
     if (trackedUsernames.size === 0) {
-      logger.info("Scanner: No users are being followed — skipping scan");
+      logger.info("Scanner: No users are being tracked — skipping scan");
       return;
     }
 
@@ -719,7 +806,7 @@ async function runGlobalScanner(): Promise<void> {
               { id, username, problem: details.question.titleSlug },
               "Scanner: MATCH FOUND!",
             );
-            await handleScannerFoundSolve(details.user.username, {
+            await handleScannerFoundSolve(username, {
               id: id.toString(),
               title: details.question.title,
               titleSlug: details.question.titleSlug,
@@ -765,66 +852,53 @@ async function runGlobalScanner(): Promise<void> {
 
 /**
  * Processes a single solve identified by the global scanner.
- * Stores the problem and sends notifications.
+ *
+ * If a poll already counted it as a "Private" placeholder, fills in that row.
+ * Otherwise polls the user with this submission included, so the solve and the
+ * profile counts are saved together and it is not counted again later.
  */
 async function handleScannerFoundSolve(
   username: string,
   submission: LCSubmission,
-) {
+): Promise<void> {
+  const stored = await db
+    .select({
+      id: solvedProblemsTable.id,
+      problemSlug: solvedProblemsTable.problemSlug,
+      submissionId: solvedProblemsTable.submissionId,
+      createdAt: solvedProblemsTable.createdAt,
+    })
+    .from(solvedProblemsTable)
+    .where(eq(solvedProblemsTable.leetcodeUsername, username));
+
+  if (stored.some((s) => s.problemSlug === submission.titleSlug)) return;
+
+  // A placeholder can only stand for this solve if it was recorded afterwards
   const difficulty = await getProblemDifficulty(submission.titleSlug);
+  const solvedAt = new Date(Number(submission.timestamp) * 1_000);
+  const [placeholder] = stored
+    .filter(
+      (s) =>
+        s.submissionId.startsWith(`private-${difficulty.toLowerCase()}-`) &&
+        s.createdAt >= solvedAt,
+    )
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 
-  const row = {
-    leetcodeUsername: username,
-    problemSlug: submission.titleSlug,
-    problemTitle: submission.title,
-    difficulty,
-    submissionId: submission.id,
-    solvedAt: new Date(Number(submission.timestamp) * 1000),
-  };
+  if (placeholder) {
+    await db
+      .update(solvedProblemsTable)
+      .set({
+        problemSlug: submission.titleSlug,
+        problemTitle: submission.title,
+        submissionId: submission.id,
+        solvedAt,
+      })
+      .where(eq(solvedProblemsTable.id, placeholder.id));
+    return;
+  }
 
-  // 1. Store the solve
-  const inserted = await db
-    .insert(solvedProblemsTable)
-    .values(row)
-    .onConflictDoNothing()
-    .returning();
-
-  if (!inserted.length) return; // Already exists
-
-  // 2. Fetch followers and notify
-  const followers = await db
-    .select({ userId: followsTable.userId })
-    .from(followsTable)
-    .where(eq(followsTable.leetcodeUsername, username));
-
-  if (!followers.length) return;
-
-  const notifications = followers.map((f) => ({
-    userId: f.userId,
-    message: `${username} solved "${row.problemTitle}"`,
-    type: "solve" as const,
-    leetcodeUsername: username,
-    problemTitle: row.problemTitle,
-    problemSlug: row.problemSlug,
-    difficulty: row.difficulty,
-    submissionId: row.submissionId,
-    read: false,
-    solvedAt: row.solvedAt,
-  }));
-
-  await db.insert(notificationsTable).values(notifications);
-
-  // Browser push notifications
-  await Promise.all(
-    followers.map((f) =>
-      sendPushNotificationsForUser(f.userId, {
-        title: `🔥 ${username} solved "${row.problemTitle}"`,
-        body: `They're on a roll! Check it out.`,
-        url: `https://leetcode.com/problems/${row.problemSlug}/`,
-        icon: "/logo.svg",
-      }),
-    ),
-  );
+  const profile = await getLeetCodeProfile(username);
+  if (profile) await pollUser(username, profile, [submission]);
 }
 
 /**
@@ -837,7 +911,12 @@ export function startPoller(): void {
 
   const tick = async () => {
     logger.info("Poller: Tick starting...");
-    await runPollCycle();
+    try {
+      await runPollCycle();
+    } catch (err) {
+      // An uncaught rejection here would kill the process and end the loop
+      logger.error({ err }, "Poll cycle failed — retrying next tick");
+    }
     // Schedule the next tick after the cycle completes (not on a fixed clock)
     pollerTimer = setTimeout(tick, POLL_INTERVAL_MS);
   };

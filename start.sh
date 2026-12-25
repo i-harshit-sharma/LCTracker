@@ -1,4 +1,10 @@
 #!/bin/bash
+#
+# Usage: ./start.sh [--no-restart]
+#
+# --no-restart: do everything except restart the API. Used by
+# POST /api/admin/deploy, which restarts itself after reporting the result:
+# this script is then a child of the API, and PM2 kills an app's children too.
 
 # Exit on any error
 set -e
@@ -21,7 +27,18 @@ pnpm --filter @workspace/db run push
 echo "🛠️ Building project..."
 pnpm run build
 
-# 5. Restart API server
+# 5. Reload Caddy configuration
+echo "🌐 Reloading Caddy..."
+caddy reload --config Caddyfile
+
+echo "📄 Last commit: $(git log -1 --pretty=format:"%h - %s (%an)")"
+
+if [ "$1" = "--no-restart" ]; then
+    echo "✅ Build ready. API server restart left to the caller."
+    exit 0
+fi
+
+# 6. Restart API server (last, see --no-restart above)
 echo "🔄 Restarting API server..."
 # We use PM2 to manage the process and ensure it restarts cleanly
 if pm2 list | grep -q "leetcode-api"; then
@@ -30,9 +47,4 @@ else
     NODE_ENV=production pm2 start "pnpm --filter @workspace/api-server run start" --name leetcode-api
 fi
 
-# 6. Reload Caddy configuration
-echo "🌐 Reloading Caddy..."
-caddy reload --config Caddyfile
-
 echo "✅ Deployment successful! App is now up to date."
-echo "📄 Last commit: $(git log -1 --pretty=format:"%h - %s (%an)")"

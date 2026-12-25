@@ -21,3 +21,25 @@ export function requireAuth(
   (req as any).userId = userId;
   next();
 }
+
+/**
+ * requireAdminPassword middleware — checks the x-admin-password header against
+ * ADMIN_PASSWORD. Fails closed: if ADMIN_PASSWORD is unset or empty, every
+ * request is rejected.
+ */
+export function requireAdminPassword(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const expected = process.env.ADMIN_PASSWORD;
+  if (!expected) {
+    res.status(503).json({ error: "ADMIN_PASSWORD not configured on server" });
+    return;
+  }
+  if (req.headers["x-admin-password"] !== expected) {
+    res.status(401).json({ error: "Invalid admin password" });
+    return;
+  }
+  next();
+}

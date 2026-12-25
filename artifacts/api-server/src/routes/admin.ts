@@ -10,7 +10,7 @@ import {
   and,
   inArray,
 } from "@workspace/db";
-import { requireAuth } from "../lib/auth";
+import { requireAuth, requireAdminPassword } from "../lib/auth";
 import { getLeetCodeProfile } from "../lib/leetcode";
 import { backfillUserProblems } from "../lib/poller";
 import { serializeDates } from "../lib/serialize";
@@ -34,15 +34,9 @@ const BulkFollowBody = z.object({
 router.post(
   "/admin/bulk-follow",
   requireAuth,
+  requireAdminPassword,
   async (req, res): Promise<void> => {
     const userId = (req as any).userId as string;
-    const password = req.headers["x-admin-password"];
-
-    if (password !== process.env.ADMIN_PASSWORD) {
-      res.status(401).json({ error: "Invalid admin password" });
-      return;
-    }
-
     const parsed = BulkFollowBody.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.message });
@@ -140,7 +134,9 @@ router.post(
       results.added.push(leetcodeUsername);
 
       // Background backfill
-      backfillUserProblems(leetcodeUsername).catch(() => {});
+      backfillUserProblems(leetcodeUsername).catch((err) =>
+        logger.error({ err, leetcodeUsername }, "Background backfill failed"),
+      );
     }
 
     res.json(results);
@@ -163,15 +159,9 @@ router.post(
 router.get(
   "/admin/export-follows",
   requireAuth,
+  requireAdminPassword,
   async (req, res): Promise<void> => {
     const userId = (req as any).userId as string;
-    const password = req.headers["x-admin-password"];
-
-    if (password !== process.env.ADMIN_PASSWORD) {
-      res.status(401).json({ error: "Invalid admin password" });
-      return;
-    }
-
     const follows = await db
       .select({ leetcodeUsername: followsTable.leetcodeUsername })
       .from(followsTable)
@@ -190,10 +180,30 @@ router.get(
   },
 );
 
+const PM2_APP_NAME = "leetcode-api";
+let deployRunning = false;
+
+/**
+ * Asks PM2 to restart this server. The PM2 daemon does the work, so it finishes
+ * even though the restart kills this process and the pm2 command it started.
+ */
+function restartSelf(): void {
+  const pm2 = spawn("pm2", ["restart", PM2_APP_NAME], { stdio: "ignore" });
+  pm2.on("error", (err) => {
+    logger.error({ err: err.message }, "Could not run pm2 to restart");
+  });
+  pm2.on("close", (code) => {
+    if (code) logger.error({ code }, "pm2 restart failed");
+  });
+}
+
 /**
  * POST /api/admin/deploy
  *
- * Trigger a full deployment by running start.sh.
+ * Trigger a full deployment by running start.sh, streaming its output, then
+ * restart this server. The restart happens after the response has ended, so the
+ * caller always sees the result; it should then poll /api/healthz until the new
+ * version is live.
  * Authenticated via x-deploy-secret header.
  */
 router.post("/admin/deploy", async (req, res): Promise<void> => {
@@ -207,6 +217,11 @@ router.post("/admin/deploy", async (req, res): Promise<void> => {
 
   if (secret !== deploySecret) {
     res.status(401).json({ error: "Invalid deploy secret" });
+    return;
+  }
+
+  if (deployRunning) {
+    res.status(409).json({ error: "A deployment is already running" });
     return;
   }
 
@@ -245,9 +260,12 @@ router.post("/admin/deploy", async (req, res): Promise<void> => {
   res.setHeader("Connection", "keep-alive");
 
   // Spawn bash with rootDir as the working directory
-  const child = spawn("bash", [scriptPath], {
+  deployRunning = true;
+  const child = spawn("bash", [scriptPath, "--no-restart"], {
     cwd: rootDir,
     env: { ...process.env, NODE_ENV: "production" },
+    // No stdin, so a tool that prompts fails instead of hanging the deploy
+    stdio: ["ignore", "pipe", "pipe"],
   });
 
   child.stdout.on("data", (data) => {
@@ -263,6 +281,7 @@ router.post("/admin/deploy", async (req, res): Promise<void> => {
   });
 
   child.on("error", (err) => {
+    deployRunning = false;
     logger.error({ err: err.message }, "Deployment process error");
     if (!res.writableEnded) {
       res.write(`\n❌ Process Error: ${err.message}\n`);
@@ -271,14 +290,19 @@ router.post("/admin/deploy", async (req, res): Promise<void> => {
   });
 
   child.on("close", (code) => {
+    deployRunning = false;
     logger.info({ code }, "Deployment script closed");
     if (!res.writableEnded) {
       if (code === 0) {
-        res.write(`\n✅ Deployment successful!\n`);
+        res.write(`\n✅ Build deployed. Restarting API server...\n`);
       } else {
         res.write(`\n❌ Deployment failed with code ${code}\n`);
       }
       res.end();
+    }
+    if (code === 0) {
+      // Give the response a moment to reach the caller first
+      setTimeout(restartSelf, 1_000);
     }
   });
 

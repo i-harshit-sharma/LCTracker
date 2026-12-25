@@ -1,12 +1,14 @@
 import { Router } from "express";
 import fs from "fs";
 import path from "path";
+import { requireAdminPassword } from "../lib/auth";
 import { logger } from "../lib/logger";
 
 const router = Router();
 const LOG_FILE = path.join(process.cwd(), "logs", "server.json");
 
-router.get("/logs/stream", (req, res) => {
+// Logs contain user IDs, email addresses and push endpoints — admin only.
+router.get("/logs/stream", requireAdminPassword, (req, res) => {
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");

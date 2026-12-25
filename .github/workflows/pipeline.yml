@@ -75,11 +75,18 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
+    # One deploy at a time: each one bumps the version and restarts the server
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
+          # The server deploys the tip of main. A queued run must start from there
+          # too, or its version bump cannot be pushed after the previous one.
+          ref: main
           fetch-depth: 0
 
       - name: Bump Minor Version
@@ -91,7 +98,37 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Send Deployment Request
+        shell: bash
+        env:
+          DEPLOY_API_URL: ${{ secrets.DEPLOY_API_URL }}
+          DEPLOY_SECRET: ${{ secrets.DEPLOY_SECRET }}
         run: |
-          curl -N -X POST "${{ secrets.DEPLOY_API_URL }}/api/admin/deploy" \
+          status=0
+          curl --fail-with-body -N -X POST "$DEPLOY_API_URL/api/admin/deploy" \
             -H "Content-Type: application/json" \
-            -H "x-deploy-secret: ${{ secrets.DEPLOY_SECRET }}"
+            -H "x-deploy-secret: $DEPLOY_SECRET" | tee deploy.log || status=$?
+
+          # 22 = HTTP error. The response is a stream that starts before the
+          # result is known, so a failed build is reported in its text instead.
+          if [ "$status" -eq 22 ] || grep -qE "^❌ (Deployment failed|Process Error)" deploy.log; then
+            echo "::error::Deployment failed"
+            exit 1
+          fi
+          # Other curl errors (dropped connection) are settled by the next step
+
+      - name: Wait for New Version
+        shell: bash
+        env:
+          DEPLOY_API_URL: ${{ secrets.DEPLOY_API_URL }}
+        run: |
+          expected=$(jq -r .version artifacts/api-server/package.json)
+          for _ in $(seq 1 36); do
+            live=$(curl -sf --max-time 5 "$DEPLOY_API_URL/api/healthz" | jq -r '.version // empty' || true)
+            if [ "$live" = "$expected" ]; then
+              echo "Version $expected is live"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Expected version $expected, but the server reports '${live:-no version}'"
+          exit 1

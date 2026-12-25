@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+vi.mock("./challenges", () => ({
+  announceChallenges: vi.fn(),
+  getChallengeUsernames: vi.fn().mockResolvedValue([]),
+}));
+
 vi.mock("./pushNotification", () => {
   return {
     sendPushNotificationsForUser: vi.fn(),

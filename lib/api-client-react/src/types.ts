@@ -1,5 +1,6 @@
 export interface HealthStatus {
   status: string;
+  version?: string;
 }
 
 export interface Follow {
@@ -64,6 +65,7 @@ export interface LeaderboardEntry {
   totalSolved?: number | null;
   lastSolvedAt?: string | null;
   avgTimeBetweenSolves?: number | null;
+  currentStreak?: number;
 }
 
 export interface LeetcodeFollowingEntry {
@@ -82,6 +84,8 @@ export interface LeetcodeProfile {
   hardSolved?: number | null;
   recentProblems: SolvedProblem[];
   following: LeetcodeFollowingEntry[];
+  /** Consecutive UTC days with a solve */
+  streak: { current: number; longest: number; solvedToday: boolean };
 }
 
 export interface DbProfileSummary {
@@ -92,6 +96,7 @@ export interface DbProfileSummary {
   solvedInPeriod: number;
   inDatabase: boolean;
   recentSlugs?: string[];
+  currentStreak?: number;
 }
 
 export interface Preferences {
@@ -105,6 +110,8 @@ export interface Preferences {
   isVerified?: boolean;
   verificationToken?: string | null;
   onboardingCompleted?: boolean;
+  /** UTC hour of the daily streak reminder; null when off */
+  streakReminderHour?: number | null;
 }
 
 export interface UpdatePreferencesBody {
@@ -113,6 +120,8 @@ export interface UpdatePreferencesBody {
   digestMinute?: number;
   leetcodeUsername?: string | null;
   onboardingCompleted?: boolean;
+  /** UTC hour of the daily streak reminder; null when off */
+  streakReminderHour?: number | null;
 }
 
 export interface SavePushSubscriptionBody {
@@ -167,3 +176,38 @@ export type GetVapidPublicKey200 = {
 export type GetDbProfileSummaryParams = {
   period?: string;
 };
+
+export interface ChallengeStanding {
+  leetcodeUsername: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  solved: number;
+  /** Participants with the same score share a rank */
+  rank: number;
+}
+
+export interface Challenge {
+  id: number;
+  name: string;
+  /** Problems each participant aims for, if set */
+  goal: number | null;
+  /** First and last day, UTC, as YYYY-MM-DD */
+  startDate: string;
+  endDate: string;
+  /** "counting": over, but the last solves are still being collected */
+  status: "upcoming" | "active" | "counting" | "finished";
+  isCreator: boolean;
+  standings: ChallengeStanding[];
+}
+
+export interface ChallengeDetail extends Challenge {
+  dailySolves: { date: string; leetcodeUsername: string; solved: number }[];
+}
+
+export interface CreateChallengeBody {
+  name: string;
+  startDate: string;
+  endDate: string;
+  goal?: number | null;
+  usernames: string[];
+}

@@ -12,7 +12,7 @@ export const notificationsTable = pgTable("notifications", {
   userId: text("user_id").notNull(),
   /** Human-readable notification message */
   message: text("message").notNull(),
-  /** Notification type — "solve" for problem solved, "digest" for daily summary */
+  /** Notification type — "solve" for problem solved, "digest" for daily summary, "challenge" for challenge news */
   type: text("type").notNull().default("solve"),
   /** LeetCode username that triggered the notification */
   leetcodeUsername: text("leetcode_username"),

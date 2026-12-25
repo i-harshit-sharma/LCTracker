@@ -29,6 +29,7 @@ import {
   gte,
   lt,
   and,
+  type LeetcodeProfile,
 } from "@workspace/db";
 import {
   GetLeetcodeProfileParams,
@@ -39,16 +40,54 @@ import {
 } from "@workspace/api-zod";
 import { getLeetCodeProfile, getLeetCodeFollowing } from "../lib/leetcode";
 import { requireAuth } from "../lib/auth";
+import { leetcodeLimiter } from "../lib/rateLimit";
 import { serializeDates } from "../lib/serialize";
+import { isTracked } from "../lib/poller";
+import { getStreak } from "../lib/streak";
 import posthog from "../lib/posthog";
 import type { LCFollowingEntry } from "../lib/leetcode";
 
 const router: IRouter = Router();
 
+/**
+ * Fetches a profile live from LeetCode and upserts it into leetcode_profiles.
+ * Returns null if LeetCode has no such user or can't be reached.
+ */
+async function fetchAndSaveProfile(
+  username: string,
+): Promise<LeetcodeProfile | null> {
+  const [live, following] = await Promise.all([
+    getLeetCodeProfile(username),
+    getLeetCodeFollowing(username, 30),
+  ]);
+  if (!live) return null;
+
+  const values = {
+    displayName: live.realName ?? null,
+    avatarUrl: live.userAvatar ?? null,
+    totalSolved: live.totalSolved ?? null,
+    easySolved: live.easySolved ?? null,
+    mediumSolved: live.mediumSolved ?? null,
+    hardSolved: live.hardSolved ?? null,
+    followingJson: following.length ? JSON.stringify(following) : null,
+    lastPolledAt: new Date(),
+    updatedAt: new Date(),
+  };
+  const [saved] = await db
+    .insert(leetcodeProfilesTable)
+    .values({ username, ...values })
+    .onConflictDoUpdate({
+      target: leetcodeProfilesTable.username,
+      set: values,
+    })
+    .returning();
+  return saved;
+}
+
 router.get(
   "/profiles/:username",
   requireAuth,
-  async (req, res): Promise<void> => {
+  async (req, res, next): Promise<void> => {
     const rawUsername = Array.isArray(req.params.username)
       ? req.params.username[0]
       : req.params.username;
@@ -70,55 +109,22 @@ router.get(
       .where(eq(leetcodeProfilesTable.username, username))
       .limit(1);
 
-    let profileData = cachedProfile ?? null;
+    res.locals.username = username;
+    res.locals.cachedProfile = cachedProfile ?? null;
+    next();
+  },
+  leetcodeLimiter, // skipped when the profile is cached
+  async (req, res): Promise<void> => {
+    const username: string = res.locals.username;
+    let profileData: LeetcodeProfile | null = res.locals.cachedProfile;
 
     // 2. If no cache entry exists yet, do a live fetch and persist it
     if (!profileData) {
-      const [live, liveFollowing] = await Promise.all([
-        getLeetCodeProfile(username),
-        getLeetCodeFollowing(username, 30),
-      ]);
-
-      if (!live) {
+      profileData = await fetchAndSaveProfile(username);
+      if (!profileData) {
         res.status(404).json({ error: "LeetCode profile not found" });
         return;
       }
-
-      const [inserted] = await db
-        .insert(leetcodeProfilesTable)
-        .values({
-          username,
-          displayName: live.realName ?? null,
-          avatarUrl: live.userAvatar ?? null,
-          totalSolved: live.totalSolved ?? null,
-          easySolved: live.easySolved ?? null,
-          mediumSolved: live.mediumSolved ?? null,
-          hardSolved: live.hardSolved ?? null,
-          followingJson: liveFollowing.length
-            ? JSON.stringify(liveFollowing)
-            : null,
-          lastPolledAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: leetcodeProfilesTable.username,
-          set: {
-            displayName: live.realName ?? null,
-            avatarUrl: live.userAvatar ?? null,
-            totalSolved: live.totalSolved ?? null,
-            easySolved: live.easySolved ?? null,
-            mediumSolved: live.mediumSolved ?? null,
-            hardSolved: live.hardSolved ?? null,
-            followingJson: liveFollowing.length
-              ? JSON.stringify(liveFollowing)
-              : null,
-            lastPolledAt: new Date(),
-            updatedAt: new Date(),
-          },
-        })
-        .returning();
-
-      profileData = inserted;
     }
 
     // 3. Parse the cached following list (stored as JSON string)
@@ -151,6 +157,7 @@ router.get(
           hardSolved: profileData.hardSolved ?? null,
           recentProblems,
           following,
+          streak: await getStreak(username),
         }),
       ),
     );
@@ -181,7 +188,7 @@ router.get(
       ? req.params.username[0]
       : req.params.username;
 
-    const username = rawUsername?.trim();
+    const username = rawUsername?.trim().toLowerCase();
     if (!username) {
       res.status(400).json({ error: "Invalid username" });
       return;
@@ -277,6 +284,7 @@ router.get(
           solvedInPeriod,
           inDatabase: true,
           recentSlugs,
+          currentStreak: (await getStreak(username)).current,
         }),
       ),
     );
@@ -303,68 +311,41 @@ router.get(
 router.post(
   "/profiles/:username/save",
   requireAuth,
+  leetcodeLimiter,
   async (req, res): Promise<void> => {
     const rawUsername = Array.isArray(req.params.username)
       ? req.params.username[0]
       : req.params.username;
 
-    const username = rawUsername?.trim();
+    const username = rawUsername?.trim().toLowerCase();
     if (!username) {
       res.status(400).json({ error: "Invalid username" });
       return;
     }
 
-    const [live, liveFollowing] = await Promise.all([
-      getLeetCodeProfile(username),
-      getLeetCodeFollowing(username, 30),
-    ]);
-
-    if (!live) {
+    // The poller maintains tracked profiles. Moving their counts here, without
+    // storing the solves behind them, would hide those solves from it.
+    const [stored] = await db
+      .select()
+      .from(leetcodeProfilesTable)
+      .where(eq(leetcodeProfilesTable.username, username))
+      .limit(1);
+    const saved =
+      stored && (await isTracked(username))
+        ? stored
+        : await fetchAndSaveProfile(username);
+    if (!saved) {
       res.status(404).json({ error: "LeetCode profile not found" });
       return;
     }
 
-    const [upserted] = await db
-      .insert(leetcodeProfilesTable)
-      .values({
-        username,
-        displayName: live.realName ?? null,
-        avatarUrl: live.userAvatar ?? null,
-        totalSolved: live.totalSolved ?? null,
-        easySolved: live.easySolved ?? null,
-        mediumSolved: live.mediumSolved ?? null,
-        hardSolved: live.hardSolved ?? null,
-        followingJson: liveFollowing.length
-          ? JSON.stringify(liveFollowing)
-          : null,
-        lastPolledAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: leetcodeProfilesTable.username,
-        set: {
-          displayName: live.realName ?? null,
-          avatarUrl: live.userAvatar ?? null,
-          totalSolved: live.totalSolved ?? null,
-          easySolved: live.easySolved ?? null,
-          mediumSolved: live.mediumSolved ?? null,
-          hardSolved: live.hardSolved ?? null,
-          followingJson: liveFollowing.length
-            ? JSON.stringify(liveFollowing)
-            : null,
-          lastPolledAt: new Date(),
-          updatedAt: new Date(),
-        },
-      })
-      .returning();
-
     res.json(
       GetDbProfileSummaryResponse.parse(
         serializeDates({
-          leetcodeUsername: upserted.username,
-          displayName: upserted.displayName ?? null,
-          avatarUrl: upserted.avatarUrl ?? null,
-          totalSolved: upserted.totalSolved ?? null,
+          leetcodeUsername: saved.username,
+          displayName: saved.displayName ?? null,
+          avatarUrl: saved.avatarUrl ?? null,
+          totalSolved: saved.totalSolved ?? null,
           solvedInPeriod: 0,
           inDatabase: true,
           recentSlugs: [],
@@ -393,13 +374,15 @@ router.get(
   async (req, res): Promise<void> => {
     const { username } = GetProfileHeatmapParams.parse(req.params);
 
+    // Days are UTC, whatever the server's or the database's time zone
     const oneYearAgo = new Date();
-    oneYearAgo.setDate(oneYearAgo.getDate() - 365);
-    oneYearAgo.setHours(0, 0, 0, 0);
+    oneYearAgo.setUTCDate(oneYearAgo.getUTCDate() - 365);
+    oneYearAgo.setUTCHours(0, 0, 0, 0);
+    const date = sql<string>`(${solvedProblemsTable.solvedAt} at time zone 'UTC')::date::text`;
 
     const results = await db
       .select({
-        date: sql<string>`DATE(${solvedProblemsTable.solvedAt})::text`,
+        date,
         count: sql<number>`COUNT(*)::int`,
       })
       .from(solvedProblemsTable)
@@ -409,8 +392,8 @@ router.get(
           gte(solvedProblemsTable.solvedAt, oneYearAgo),
         ),
       )
-      .groupBy(sql`DATE(${solvedProblemsTable.solvedAt})`)
-      .orderBy(sql`DATE(${solvedProblemsTable.solvedAt})`);
+      .groupBy(date)
+      .orderBy(date);
 
     res.json(GetProfileHeatmapResponse.parse(results));
   },
